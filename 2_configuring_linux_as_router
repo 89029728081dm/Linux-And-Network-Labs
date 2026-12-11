@@ -1,0 +1,269 @@
+The goal:
+Create a virtual NAT network with two virtual machines, one of them has two network interfaces and operates as a router, providing:
+- routing packets from the local network to the outer one (private Wi-Fi)
+- dynamic NAT 
+- DNS service
+- DHCP service
+to another machine connected only to the local network (host).
+
+Acceptance criteria:
+HTML code of www.ya.ru web-page is received by executing "curl -i www.ya.ru" on the host vm.
+
+Environment:
+Virtual Box v.7.2.22 for Mac OS ARM64.
+
+Setup:
+- Create a NAT network:
+  - Name: nat_netw
+  - IPv4 Prefix: 10.0.15.0/24
+  - Disable the "Enable DHCP" option
+  - Disable the "Enable IPv6" option
+- Create a virtual machine:
+  - Name: router
+  - OS: Debian 13
+  - Network adapter 1:
+    - Attached to: Bridged adapter
+    - Name: en0: Wi-Fi
+  - Network adapter 2:
+    - Attached to: NAT Network
+    - Name: nat_netw
+- Create a virtual machine:
+  - Name: host
+  - OS: Debian 13
+  - Network adapter 1:
+    - Attached to: NAT Network
+    - Name: nat_netw
+- Let's assume that: 
+  - The Network adapter 1 of the router vm (which is bridged to my private Wi-Fi) is enp0s8
+  - The Network adapter 2 of the router vm (which is connected to nat_netw) is enp0s9
+  - The Network adapter 1 of the host vm (which is connected to nat_netw) is enp0s8
+
+1. Configure network interfaces of the router vm:
+cp /etc/network/interfaces /etc/network/interfaces.d/interfaces.conf
+vim /etc/network/interfaces.d/interfaces.conf
+comment out or remove the line:
+source /etc/network/interfaces.d/*
+
+Configure the network interfaces:
+===
+# This file describes the network interfaces available on your system
+# and how to activate them. For more information, see interfaces(5).
+
+# source /etc/network/interfaces.d/*
+
+# The loopback network interface
+auto lo
+iface lo inet loopback
+
+# The outer (bridged to Wi-Fi) network interface
+allow-hotplug enp0s8
+iface enp0s8 inet dhcp
+
+# The inner (local network) interface
+allow-hotplug enp0s9
+iface enp0s9 inet static
+address 10.0.15.1
+netmask 255.255.255.0
+===
+
+Reboot the router vm, check if the interfaces is up and configured:
+ifconfig (or ip a)
+route (or ip route)
+
+2. Enable IPv4 forwarding in the router vm:
+vim /etc/sysctl.d/ip_v4_forwarding.conf
+add the line, then save:
+net.ipv4.ip_forward = 1
+
+Activate IPv4 forwarding:
+sysctl -p /etc/sysctl.d/ip_v4_forwarding.conf
+
+3. Install and configure firewall (iptables) on the router vm:
+Install iptables:
+apt update && apt install iptables
+
+Create an executable file with firewall rules:
+vim /etc/iptables.sh
+add, then save:
+===
+#!/bin/bash
+
+# The outer (bridged to Wi-Fi) network interface
+export WAN=enp0s8
+
+# The inner (local network) interface
+export LAN=enp0s9
+
+# The innet local network:
+export LAN_IP_RANGE=10.0.15.0/24
+
+# Removing all already existing rules to start from scratch:
+iptables -F
+iptables -F -t nat
+iptables -F -t mangle
+iptables -X
+iptables -t nat -X
+iptables -t mangle -X
+
+# Dropping all connections which are not explicitly allowed:
+iptables -P INPUT DROP
+iptables -P OUTPUT DROP
+iptables -P FORWARD DROP
+
+# Accepting the localhost and local network connections:
+iptables -A INPUT -i lo -j ACCEPT
+iptables -A INPUT -i $LAN -j ACCEPT
+iptables -A OUTPUT -o lo -j ACCEPT
+iptables -A OUTPUT -o $LAN -j ACCEPT
+
+# Accepting PING packets:
+iptables -A INPUT -p icmp --icmp-type echo-reply -j ACCEPT
+iptables -A INPUT -p icmp --icmp-type destination-unreachable -j ACCEPT
+iptables -A INPUT -p icmp --icmp-type time-exceeded -j ACCEPT
+iptables -A INPUT -p icmp --icmp-type echo-request -j ACCEPT
+
+# Accepting all outcoming connections:
+iptables -A OUTPUT -o $WAN -j ACCEPT
+
+# Accepting all incoming connections (disabled):
+# iptables -A INPUT -i $WAN -j ACCEPT
+
+# Accepting all already established connections:
+iptables -A INPUT -p all -m state --state ESTABLISHED,RELATED -j ACCEPT
+iptables -A OUTPUT -p all -m state --state ESTABLISHED,RELATED -j ACCEPT
+iptables -A FORWARD -p all -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+# Dropping all unknown and invalid packets:
+iptables -A INPUT -m state --state INVALID -j DROP
+iptables -A FORWARD -m state --state INVALID -j DROP
+
+# Dropping zero-sized packets:
+iptables -A INPUT -p tcp --tcp-flags ALL NONE -j DROP
+
+# Dropping packets of syn-flood attacks:
+iptables -A INPUT -p tcp ! --syn -m state --state NEW -j DROP
+iptables -A OUTPUT -p tcp ! --syn -m state --state NEW -j DROP
+
+# Forwarding 2323 outer port to the local address and 3333 port (disabled):
+# iptables -t nat -A PREROUTING -p tcp --dport 2323  -i ${WAN} -j DNAT --to 10.0.15.1:3333
+# iptables -A FORWARD -i $WAN -d 10.0.15.1 -p tcp --dport 3333 -j ACCEPT
+
+# Accepting connections from local network to outer world:
+iptables -A FORWARD -i $LAN -o $WAN -j ACCEPT
+
+# Rejecting connections from outer world to local network:
+iptables -A FORWARD -i $WAN -o $LAN -j REJECT
+
+# Activating dynamic NAT:
+iptables -t nat -A POSTROUTING -o $WAN -s $LAN_IP_RANGE -j MASQUERADE
+
+# Accepting SSH connections on 22 port:
+iptables -A INPUT -i $WAN -p tcp --dport 22 -j ACCEPT
+
+# Saving the rules:
+/sbin/iptables-save  > /etc/iptables.rules
+===
+
+Set permissions:
+chmod 0740 /etc/iptables.sh
+
+Execute to display active firewall rules:
+iptables -L -v -n
+
+Apply new firewall rules:
+/etc/iptables.sh
+
+Check whether the rules are activated:
+iptables -L -v -n
+
+Configure restoring the rules after re-boot:
+vim /etc/network/interfaces.d/interfaces.conf
+add the line, then save:
+post-up iptables-restore < /etc/iptables.rules
+
+4. On the router vm, install and configure dnsmasq to provide the local network with the DHCP and DNS services:
+apt install dnsmasq-base dnsmasq
+vim /etc/dnsmasq.conf
+uncomment or add these lines:
+===
+domain-needed
+bogus-priv
+interface=enp0s9
+dhcp-range=enp0s9,10.0.15.50,10.0.15.150,24h
+===
+
+Enable running dnsmasq on boot:
+systemctl enable dnsmasq
+
+Check the current status of dnsmasq:
+systemctl status dnsmasq
+
+Reboot the router vm
+Check the system log file for errors:
+journalctl -p err -r
+
+Run the host vm
+Execute in both router and host vms to check if they have the same host name:
+hostname
+if the hostnames are the same, adjust it in the host vm, otherwise DHCP service will not
+be able to provide the host vm with an IP address. There will be the following error:
+"not giving name debian to the DHCP lease of 10.0.15.107 because the name exists in /etc/hosts with address 127.0.1.1" after executing in the router vm:
+journalctl | grep dnsmasq
+
+If this is the case, adjust the hostname of the host vm:
+hostnamectl set-hostname <new name>
+vim /etc/hosts
+Adjust 127.0.1.1 line with the <new name>
+
+5. Configure the network interface of the host vm:
+cp /etc/network/interfaces /etc/network/interfaces.d/interfaces.conf
+vim /etc/network/interfaces.d/interfaces.conf
+comment out or remove the line:
+source /etc/network/interfaces.d/*
+
+Configure the network interface:
+===
+# This file describes the network interfaces available on your system
+# and how to activate them. For more information, see interfaces(5).
+
+# source /etc/network/interfaces.d/*
+
+# The loopback network interface
+auto lo
+iface lo inet loopback
+
+# The local network interface
+allow-hotplug enp0s8
+iface enp0s8 inet dhcp
+===
+
+Reboot the host vm, check if the interface is up and configured:
+ifconfig (or ip a)
+The enp0s8 interface shall have assigned IPv4 address in the range of 10.0.15.50-150
+route (or ip route)
+The default route shall be: Default 10.0.15.1 0.0.0.0 UG enp0s8
+
+Check new hostname if it was adjusted:
+hostname
+
+Ping the router vm from the host vm (shall be successful):
+ping 10.0.15.1
+
+On the host vm, initiate the HTTP GET request to www.ya.ru to receive HTML code of the page (shall be successful):
+curl -i ya.ru 
+
+Expected result:
+HTTP/1.1 302 Moved temporarily
+X-Yandex-Req-Id: 1796964973498610-439775373128085970-khhu465r5ejnt6am-BAL
+Location: http://ya.ru/showcaptcha?cc=1&form-fb-hint=2.47.c5beacc26eebac3a1e92d6311bec7639a69df6906b08143c5c61c4ac447136445d4703646f5d54f4d0eb7872e273de9a4f0c46289cc40186f409d8&mt=A1436F7A4E92D72D6B3B93D8D740D923D870376156D95AB0443C6E2F99AE28ECAA7DC43B289BFF85B63B861C5D876636F4725D68B38BD8D89469200ED98AB1389D3FF99F3855A4EBBB245BEE5FB70FDF1070FE8CF4DBFBC37A2B7AFEB2F8F16AF4B82D09FB67934E6D6243437D2BB29B9163E7E11A9408201F6DED0706096F8B8A64069AAFE07C8D8A51C49E85FD7871A4C25D8A6837446A6B&retpath=aHR0cDovL3lhLnJ1Lw%2C%2C_c1782362ca4ce7cba2299a6170510214&t=2%252F1796964973%252F70fbbeeba17288cd7895b1831c2ca683&u=9911813576916694538&s=c7c7678eec7c14c75e07115921000e22
+Content-Length: 0
+X-Content-Type-Options: nosniff
+X-Yandex-EU-Request: 0
+Accept-CH: Sec-CH-UA-Platform-Version, Sec-CH-UA-Mobile, Sec-CH-UA-Model, Sec-CH-UA, Sec-CH-UA-Full-Version-List, Sec-CH-UA-WoW64, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Platform, Sec-CH-UA-Full-Version, Sec-CH-Viewport-Width, Viewport-Width, DPR, Device-Memory, RTT, Downlink, ECT, Width, Sec-Ch-Viewport-Height
+Set-Cookie: spravka=dD0xNzY1NDI4OTczO2k9MTA5LjEyMC4zLjE1NjtEPTk2MTY0MjRGODUyNTE2Q0FDODIyODE1NDEyMTFFMkMwODY2MjZGOENEM0M1ODYzOUE2OEYxODM4OEVDRkMzMDg4QTI5RDc0MDk4ODUyNjBEO3U9MTc2NTQyODk3MzQ5NzA5ODY3OTtoPTViZTVhN2Q0NjgxNGQxMTUwZTA4YjIxMDBlM2QyMDdj; domain=.ya.ru; path=/; expires=Sun, 10 Jan 2027 04:56:13 GMT
+Set-Cookie: _yasc=WZYPHbwGCpr8X+Bf5nqI5rhsLKSAv4w4nqngWA+p5/j/sVv8Hh7scbxHiXCV8Dk4gwr5k31NRQ==; domain=.ya.ru; path=/; expires=Mon, 08 Dec 2036 04:56:13 GMT; SameSite=None; Secure
+Set-Cookie: bh=YO2E7tgGagPu3gM=; Path=/; Domain=.ya.ru; Expires=Sat, 15 Jan 2028 04:56:13 GMT
+NEL: {"report_to": "network-errors", "max_age": 100, "success_fraction": 0.001, "failure_fraction": 0.1}
+X-Yandex-Captcha: captcha
+Cache-Control: private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0
+Report-To: { "group": "network-errors", "max_age": 100, "endpoints": [{"url": "https://dr.yandex.net/nel", "priority": 1}, {"url": "https://dr2.yandex.net/nel", "priority": 2}]}
