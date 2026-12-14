@@ -92,26 +92,27 @@ Choose software to install:
 SSH server
 standard system utilities
 
-2. Create the swap file once the installation is complete:
+2. Create the swap file once the installation is complete
+Create an empty (containing zeros) file of 1Gb:
 dd if=/dev/zero of=/swap bs=1024 count=1000000
 
 Set permissions to the created file:
 chmod 0600 /swap
 
-Set the file to be used as the swap:
+Format the file; so it can be used as the swap:
 mkswap /swap
 
-Enable the swap:
+Make the file to be used as the swap in the current session:
 swapon /swap
 
-Check if it is enabled:
+Check if the swap file has been activated:
 swapon -s
 
-Add to the fstab:
+Configure mounting the swap file automatically on boot:
 vim /etc/fstab
 add the line:
 /swap swap swap defaults 0 0
-add new line, save, reboot and check:
+add a new empty line below; then save, reboot and check whether the swap is auto-mounted:
 swapon -s
 
 3. Update the installed operation system and install utilities:
