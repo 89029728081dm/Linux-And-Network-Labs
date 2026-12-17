@@ -281,6 +281,8 @@ gateway 10.0.15.1
 dns-nameservers 10.0.15.1
 ===
 
+Note: there will be no confict, because IP address 10.0.15.2 is out of the pool of IP addresses which dnsmasq provides to devices.
+
 3. Install resolvconf to enable the dns-nameservers option:
 apt update && apt install resovconf
 
