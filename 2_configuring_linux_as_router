@@ -5,9 +5,10 @@ Create a virtual NAT network with two virtual machines, one of them has two netw
 - DNS service
 - DHCP service
 to another machine connected only to the local network (host).
+Optional goal: create a vm (static) with the static network configuration (i.e. without using DHCP service)  connected to the same network.
 
 Acceptance criteria:
-HTML code of www.ya.ru web-page is received by executing "curl -i www.ya.ru" on the host vm.
+HTML code of www.ya.ru web-page is received by executing "curl -i www.ya.ru" on the host vm (and optionally on the static vm).
 
 Environment:
 Virtual Box v.7.2.22 for Mac OS ARM64.
@@ -267,3 +268,26 @@ NEL: {"report_to": "network-errors", "max_age": 100, "success_fraction": 0.001, 
 X-Yandex-Captcha: captcha
 Cache-Control: private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0
 Report-To: { "group": "network-errors", "max_age": 100, "endpoints": [{"url": "https://dr.yandex.net/nel", "priority": 1}, {"url": "https://dr2.yandex.net/nel", "priority": 2}]}
+
+Optionally: adding a host with the static network configuration:
+1. Add a host named "static" and connect it to nat_netw
+2. Configure the network interface on the static vm, assuming that it is enp0s9:
+===
+# The NAT network network interface
+allow-hotplug enp0s9
+iface enp0s9 inet static
+address 10.0.15.2/24
+gateway 10.0.15.1
+dns-nameservers 10.0.15.1
+===
+
+3. Install resolvconf to enable the dns-nameservers option:
+apt update && apt install resovconf
+
+4. Reboot
+
+5. Ping the router (shall be successful):
+ping 10.0.15.1
+
+6. On the static vm, initiate the HTTP GET request to www.ya.ru to receive HTML code of the page (shall be successful):
+curl -i ya.ru 
